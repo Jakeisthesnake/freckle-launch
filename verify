@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# verify — the single "is this repo green?" entry point.
+#
+# gstack's verify gate (a Stop hook) runs this before letting a turn end.
+# It is declared in CLAUDE.md as:  <!-- gstack:verify: ./verify -->
+#
+# Because this repo is polyglot, each language gets a "lane". A lane runs only
+# if its marker file exists, so this script stays correct as languages land one
+# at a time. Adding a language = add one run_lane block below.
+#
+# Exit 0 = green, non-zero = something failed (and the agent may not stop).
+
+set -uo pipefail
+cd "$(dirname "$0")"
+
+PASSED=()
+FAILED=()
+
+run_lane() {
+  local name="$1"; shift
+  printf '\n\033[1m── %s ──────────────────────────────\033[0m\n' "$name"
+  if "$@"; then
+    PASSED+=("$name")
+  else
+    FAILED+=("$name")
+  fi
+}
+
+# ── Python ──────────────────────────────────────────────────────────
+# Marker: pyproject.toml / setup.py / a tests dir with test_*.py
+if [ -f pyproject.toml ] || [ -f setup.py ] || compgen -G "tests/test_*.py" >/dev/null 2>&1; then
+  run_lane "python" python3 -m pytest -q
+fi
+
+# ── Rust ────────────────────────────────────────────────────────────
+if [ -f Cargo.toml ]; then
+  run_lane "rust" cargo test --quiet
+fi
+
+# ── C++ ─────────────────────────────────────────────────────────────
+# Configure into build/ if not yet configured, then build and run ctest.
+if [ -f CMakeLists.txt ]; then
+  cpp_lane() {
+    [ -d build ] || cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug || return 1
+    cmake --build build --parallel || return 1
+    ctest --test-dir build --output-on-failure
+  }
+  run_lane "c++" cpp_lane
+fi
+
+# ── TypeScript / Node ───────────────────────────────────────────────
+# Only runs if package.json actually declares a test script.
+if [ -f package.json ] && grep -q '"test"' package.json 2>/dev/null; then
+  run_lane "typescript" npm test --silent
+fi
+
+# ── Summary ─────────────────────────────────────────────────────────
+printf '\n\033[1m── verify summary ──────────────────\033[0m\n'
+
+if [ ${#PASSED[@]} -eq 0 ] && [ ${#FAILED[@]} -eq 0 ]; then
+  cat <<'EOF'
+⚠️  NO LANES RAN — no language markers found yet.
+
+This exits 0 so it does not deadlock an empty repo, but be clear-eyed:
+the verify gate is NOT protecting you until at least one lane exists.
+The first thing worth building in any language is its test lane.
+EOF
+  exit 0
+fi
+
+[ ${#PASSED[@]} -gt 0 ] && printf '\033[32mpassed:\033[0m %s\n' "${PASSED[*]}"
+
+if [ ${#FAILED[@]} -gt 0 ]; then
+  printf '\033[31mFAILED:\033[0m %s\n' "${FAILED[*]}"
+  exit 1
+fi
+
+printf '\033[32mall lanes green\033[0m\n'
