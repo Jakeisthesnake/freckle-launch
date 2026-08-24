@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# launch-autonomous — run a feature request to a PR, unattended.
+#
+#   bin/launch-autonomous docs/feature-requests/my-feature.md
+#
+# What it actually does:
+#   * OPENCLAW_SESSION=1  -> gstack classifies this as a `spawned` session, so
+#     every AskUserQuestion auto-chooses the recommended option instead of
+#     waiting for a human. This is THE switch that makes a run hands-free.
+#     (bin/gstack-session-kind maps OPENCLAW_SESSION -> "spawned". A plain
+#     `claude -p` classifies as "interactive" and stalls on a prose question;
+#     CI=1 classifies as "headless" and hard-BLOCKS. Neither one-shots.)
+#   * Runs in a throwaway git worktree so an all-day run cannot touch your
+#     working copy.  --here to opt out.
+#   * Chains /spec -> /autoplan -> implement -> ./verify -> /review -> /ship
+#     in ONE session, so the reviews and the PR actually happen. (/spec
+#     --execute's own child is a bare `claude -p` with no skill chain, which
+#     is why we do not use it.)
+#   * Tees everything to .gstack/runs/ so you can read what happened.
+#
+# Flags: --here (no worktree)  -y (no confirm)  --dry-run (print prompt only)
+
+set -euo pipefail
+
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+REQ=""; USE_WORKTREE=1; ASSUME_YES=0; DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --here)    USE_WORKTREE=0 ;;
+    -y|--yes)  ASSUME_YES=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown flag: $1" ;;
+    *)  [ -z "$REQ" ] || die "only one feature-request file"; REQ="$1" ;;
+  esac
+  shift
+done
+
+[ -n "$REQ" ] || die "usage: bin/launch-autonomous <feature-request.md> [--here] [-y]"
+[ -f "$REQ" ] || die "no such file: $REQ"
+command -v claude >/dev/null || die "claude CLI not on PATH"
+
+ROOT=$(git rev-parse --show-toplevel) || die "not a git repo"
+REQ_ABS=$(cd "$(dirname "$REQ")" && pwd)/$(basename "$REQ")
+cd "$ROOT"
+
+# CLAUDE.md is the only instruction channel that reaches a spawned child agent,
+# and a worktree is checked out at a COMMIT -- uncommitted rules are invisible
+# to the run. Refuse to launch with the rules only on disk.
+if [ -n "$(git status --porcelain CLAUDE.md 2>/dev/null)" ]; then
+  die "CLAUDE.md has uncommitted changes.
+  The run reads CLAUDE.md from the committed tree, so uncommitted rules will
+  NOT reach it. Commit first:  git add CLAUDE.md && git commit -m 'run rules'"
+fi
+
+SLUG=$(basename "$REQ" .md | tr -cd 'a-zA-Z0-9-' | cut -c1-40)
+STAMP=$(date +%Y%m%d-%H%M%S)
+LOG_DIR="$ROOT/.gstack/runs"; mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/$STAMP-$SLUG.log"
+PIN_SHA=$(git rev-parse HEAD)
+
+if [ "$USE_WORKTREE" -eq 1 ]; then
+  WT_BRANCH="auto/$SLUG-$STAMP"
+  WT_PATH="$ROOT/../freckle-worktrees/$SLUG-$STAMP"
+else
+  WT_BRANCH="$(git branch --show-current)"; WT_PATH="$ROOT"
+fi
+
+PROMPT=$(cat <<EOF
+Load gstack.
+
+You are running UNATTENDED. No human will answer a question. The
+"Autonomous run rules" and "Definition of done" sections of CLAUDE.md are
+binding -- read them before you start and treat the definition of done as the
+finish line, not as advice.
+
+Run this chain, in order, in this session:
+
+1. /spec --no-execute   on the feature request below. File the GitHub issue and
+   note its number.
+2. /autoplan            on the resulting plan. Auto-decide; log every decision.
+3. Implement the plan in full.
+4. Make ./verify green. If this is the first code in a language, adding that
+   language's lane to ./verify is PART OF THIS FEATURE. "NO LANES RAN" is a
+   failure, not a pass.
+5. /review the final diff. Fix what it finds, or decline it with a reason.
+6. /ship. The PR body must contain "Closes #<issue number>" from step 1.
+
+Then write the completion report CLAUDE.md requires: what shipped, every
+auto-chosen decision with its confidence, and a "Needs review" heading at the
+top for anything at confidence 5 or below and anything you could not verify.
+
+If you hit a documented stop condition, STOP and write the report explaining
+why. Ending a run early with an honest blocker is a success. Declaring victory
+on unverified work is not.
+
+--- FEATURE REQUEST ($REQ) ---
+$(cat "$REQ_ABS")
+--- END FEATURE REQUEST ---
+EOF
+)
+
+cat <<BANNER
+
+  feature request : $REQ
+  worktree        : $WT_PATH
+  branch          : $WT_BRANCH
+  base commit     : $(git rev-parse --short "$PIN_SHA")
+  log             : $LOG
+  mode            : spawned (auto-decides every question)
+  permissions     : --dangerously-skip-permissions
+
+  This runs unsupervised and can edit files, run commands, push a branch,
+  and open a PR without asking. That is the point, and it is the risk.
+
+BANNER
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "--- prompt that would be sent ---"
+  echo "$PROMPT"
+  exit 0
+fi
+
+if [ "$ASSUME_YES" -ne 1 ]; then
+  read -r -p "Launch? [y/N] " ans
+  case "$ans" in y|Y|yes|YES) ;; *) echo "aborted"; exit 1 ;; esac
+fi
+
+if [ "$USE_WORKTREE" -eq 1 ]; then
+  mkdir -p "$(dirname "$WT_PATH")"
+  git worktree add "$WT_PATH" -b "$WT_BRANCH" "$PIN_SHA" >/dev/null \
+    || die "worktree create failed"
+  echo "worktree created. remove it later with: git worktree remove $WT_PATH"
+fi
+
+cd "$WT_PATH"
+OPENCLAW_SESSION=1 claude -p "$PROMPT" \
+  --dangerously-skip-permissions \
+  --verbose 2>&1 | tee "$LOG"
+
+echo
+echo "run finished. log: $LOG"
+if [ "$USE_WORKTREE" -eq 1 ]; then
+  echo "worktree: $WT_PATH (branch $WT_BRANCH)"
+  echo "resume it with: cd $WT_PATH && claude --resume"
+fi
