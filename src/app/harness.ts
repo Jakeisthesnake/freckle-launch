@@ -116,12 +116,6 @@ class Harness {
         deliveries: this.deliveries.length,
       },
     })
-    const summary = report.summary
-    // Remember the summary against the delivery record for the Diagnostics list.
-    queueMicrotask(() => {
-      const rec = this.deliveries.find((d) => d.reportId === report.reportId)
-      if (rec) rec.summary = summary
-    })
     return report
   }
 

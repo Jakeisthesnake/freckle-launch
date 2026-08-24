@@ -11,6 +11,13 @@ import type {
 export type * from './types'
 
 const DEFAULT_TIMEOUT_MS = 10_000
+
+// Mirror docs/device-log.schema.json. Exceeding these makes the server reject
+// the whole report, so they are enforced here rather than hoped for.
+const MAX_ERROR_NAME = 200
+const MAX_ERROR_MESSAGE = 4000
+const MAX_ERROR_STACK = 8000
+const MAX_DETAIL = 2000
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 const checks = new Map<string, Check>()
@@ -46,11 +53,30 @@ export function resetRegistry(): void {
   checks.clear()
 }
 
+/**
+ * Serialize a thrown value inside the limits the log schema enforces.
+ *
+ * Truncation is not tidiness. Ajv enforces the schema's maxLength by REJECTING
+ * the document, and transport.ts treats a 4xx as permanent and does not queue
+ * it. So an untruncated 50KB stack does not produce a big log, it produces no
+ * log at all, in the one situation the harness exists for. Cap here, at the
+ * source, and say so in the text rather than silently losing the tail.
+ */
 function serializeError(e: unknown): SerializedError {
   if (e instanceof Error) {
-    return { name: e.name, message: e.message, ...(e.stack ? { stack: e.stack } : {}) }
+    return {
+      name: cap(e.name, MAX_ERROR_NAME),
+      message: cap(e.message, MAX_ERROR_MESSAGE),
+      ...(e.stack ? { stack: cap(e.stack, MAX_ERROR_STACK) } : {}),
+    }
   }
-  return { name: 'NonError', message: String(e) }
+  return { name: 'NonError', message: cap(String(e), MAX_ERROR_MESSAGE) }
+}
+
+function cap(value: string, max: number): string {
+  if (value.length <= max) return value
+  const suffix = `... [truncated ${value.length - max} chars]`
+  return value.slice(0, Math.max(0, max - suffix.length)) + suffix
 }
 
 /**
@@ -96,7 +122,7 @@ async function runOne(check: Check): Promise<CheckRunResult> {
         feature: check.feature,
         status: result.status,
         durationMs: Math.round(performance.now() - started),
-        ...(result.detail !== undefined ? { detail: result.detail } : {}),
+        ...(result.detail !== undefined ? { detail: cap(result.detail, MAX_DETAIL) } : {}),
         ...(result.data || logs.length
           ? { data: { ...(result.data ?? {}), ...(logs.length ? { log: logs } : {}) } }
           : {}),
@@ -108,7 +134,7 @@ async function runOne(check: Check): Promise<CheckRunResult> {
         feature: check.feature,
         status: 'fail',
         durationMs: Math.round(performance.now() - started),
-        detail: `Check threw: ${e instanceof Error ? e.message : String(e)}`,
+        detail: cap(`Check threw: ${e instanceof Error ? e.message : String(e)}`, MAX_DETAIL),
         error: serializeError(e),
         ...(logs.length ? { data: { log: logs } } : {}),
       }

@@ -2,14 +2,22 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { networkInterfaces } from 'node:os'
 import type { Plugin, ViteDevServer, PreviewServer } from 'vite'
 import { handleReport, defaultLogDir, MAX_BODY_BYTES } from './log-receiver'
-import { readRootCa } from './certs'
+import { certLanIp, readRootCa } from './certs'
 
 export const API_PATH = '/api/device-logs'
 export const CA_PORT = 5180
 
-/** LAN address to print. HOST_IP overrides it on a multi-NIC machine. */
+/**
+ * LAN address to print.
+ *
+ * Order matters: an explicit HOST_IP wins, then the address the certificate
+ * actually covers, then interface detection. Preferring the cert means the
+ * printed https URL can never be one the phone will reject.
+ */
 export function detectLanIp(): string {
   if (process.env.HOST_IP) return process.env.HOST_IP
+  const fromCert = certLanIp()
+  if (fromCert) return fromCert
   for (const addrs of Object.values(networkInterfaces())) {
     for (const addr of addrs ?? []) {
       if (addr.family === 'IPv4' && !addr.internal) return addr.address
