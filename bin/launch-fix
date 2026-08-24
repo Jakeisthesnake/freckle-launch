@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# launch-fix — start an unattended run that fixes what a device log reports.
+#
+#   bin/launch-fix                          # newest log in .gstack/device-logs/
+#   bin/launch-fix .gstack/device-logs/x.json
+#   bin/launch-fix --since 2h               # every log from the last 2 hours
+#
+# The other half of the loop from bin/launch-autonomous: use the app on the
+# phone, diagnostics POST back to .gstack/device-logs/, this turns them into a
+# fix run. Same spawned-session mechanics (see launch-autonomous for why
+# OPENCLAW_SESSION is the switch that makes a run hands-free).
+#
+# Each fix run counts as an intervention against the Spike 2 bar, so the run is
+# told to report how many it took.
+
+set -euo pipefail
+
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Fix runs deliberately execute in the main checkout, not a worktree: the
+# device logs live here, and the fix belongs on the branch that has the bug.
+LOG_ARG=""; SINCE=""; ASSUME_YES=0; DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --since)   SINCE="${2:?--since needs a value like 2h or 30m}"; shift ;;
+    -y|--yes)  ASSUME_YES=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help) awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/,""); print }' "$0"; exit 0 ;;
+    -*) die "unknown flag: $1" ;;
+    *)  [ -z "$LOG_ARG" ] || die "only one log file"; LOG_ARG="$1" ;;
+  esac
+  shift
+done
+
+command -v claude >/dev/null || die "claude CLI not on PATH"
+ROOT=$(git rev-parse --show-toplevel) || die "not a git repo"
+cd "$ROOT"
+
+DEVICE_LOGS="$ROOT/.gstack/device-logs"
+
+# Same rule as launch-autonomous: a run reads CLAUDE.md from the committed
+# tree, so uncommitted rules never reach it.
+if [ -n "$(git status --porcelain CLAUDE.md 2>/dev/null)" ]; then
+  die "CLAUDE.md has uncommitted changes; commit it so the run actually sees it."
+fi
+
+# ── Collect the logs to act on ──────────────────────────────────────
+LOGS=()
+if [ -n "$LOG_ARG" ]; then
+  [ -f "$LOG_ARG" ] || die "no such log: $LOG_ARG"
+  LOGS=("$LOG_ARG")
+elif [ -n "$SINCE" ]; then
+  case "$SINCE" in
+    *h) MINS=$(( ${SINCE%h} * 60 )) ;;
+    *m) MINS=${SINCE%m} ;;
+    *)  die "--since takes forms like 2h or 30m" ;;
+  esac
+  [ -d "$DEVICE_LOGS" ] || die "no device logs yet: $DEVICE_LOGS"
+  while IFS= read -r f; do LOGS+=("$f"); done < <(
+    find "$DEVICE_LOGS" -name '*.json' -mmin "-$MINS" | sort)
+  [ ${#LOGS[@]} -gt 0 ] || die "no device logs in the last $SINCE"
+else
+  [ -d "$DEVICE_LOGS" ] || die "no device logs yet: $DEVICE_LOGS
+  Build queue item 0 first (docs/feature-requests/00-device-harness.md) so the
+  phone can post diagnostics back here."
+  NEWEST=$(find "$DEVICE_LOGS" -name '*.json' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -rn | head -1 | cut -d' ' -f2-)
+  [ -n "$NEWEST" ] || die "no .json logs in $DEVICE_LOGS"
+  LOGS=("$NEWEST")
+fi
+
+STAMP=$(date +%Y%m%d-%H%M%S)
+RUN_LOG_DIR="$ROOT/.gstack/runs"; mkdir -p "$RUN_LOG_DIR"
+RUN_LOG="$RUN_LOG_DIR/$STAMP-fix.log"
+
+# Inline the logs. They are the whole point of the run; making the agent go
+# find them is one more thing that can go wrong unattended.
+LOG_BLOB=""
+for f in "${LOGS[@]}"; do
+  LOG_BLOB="$LOG_BLOB
+--- DEVICE LOG: $f ---
+$(cat "$f")
+--- END $f ---"
+done
+
+PROMPT=$(cat <<EOF
+Load gstack.
+
+You are running UNATTENDED. No human will answer a question. The "Autonomous
+run rules", "Autonomous feature requests", and "Definition of done" sections of
+CLAUDE.md are binding.
+
+These diagnostics came off my iPhone SE running this app. Fix what they report.
+
+1. Read every log below. Group the reports into distinct root causes -- several
+   entries are often one bug. Say how you grouped them.
+2. For each root cause, reproduce it in a FAILING TEST FIRST. If you cannot
+   reproduce it from the log, say so explicitly and do not guess at a fix; a
+   speculative fix with no failing test is worse than an open bug, because it
+   looks handled.
+3. Fix each one. Keep the fixes separable -- do not fold unrelated changes
+   together.
+4. Make ./verify green. "NO LANES RAN" is a failure, not a pass.
+5. Add or tighten a device self-test check for anything that got through to the
+   phone, so the same class of bug fails on the laptop next time.
+6. /review the diff, then /ship.
+
+In the completion report, include:
+- the root-cause grouping and which log entries mapped to each
+- anything in the logs you could NOT reproduce or fix, stated plainly
+- whether the log format itself was sufficient. If you had to guess at
+  something the log should have captured, say what field is missing -- the log
+  schema is a deliverable and improving it is in scope for this run.
+- your intervention count for Spike 2 bookkeeping.
+
+$LOG_BLOB
+EOF
+)
+
+cat <<BANNER
+
+  device logs : ${#LOGS[@]} file(s)
+$(printf '                %s\n' "${LOGS[@]}")
+  run log     : $RUN_LOG
+  mode        : spawned (auto-decides every question)
+
+BANNER
+
+if [ "$DRY_RUN" -eq 1 ]; then echo "$PROMPT"; exit 0; fi
+
+if [ "$ASSUME_YES" -ne 1 ]; then
+  read -r -p "Launch fix run? [y/N] " ans
+  case "$ans" in y|Y|yes|YES) ;; *) echo "aborted"; exit 1 ;; esac
+fi
+
+OPENCLAW_SESSION=1 claude -p "$PROMPT" \
+  --dangerously-skip-permissions \
+  --verbose 2>&1 | tee "$RUN_LOG"
+
+echo
+echo "fix run finished. log: $RUN_LOG"
