@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# dev-cert — make a locally-trusted HTTPS certificate for serving the harness
+# to a phone on the LAN.
+#
+#   bin/dev-cert            # generate if missing (idempotent)
+#   bin/dev-cert --force    # regenerate even if a cert already exists
+#
+# Why this exists: iOS refuses getUserMedia and geolocation outside a secure
+# context, and it does it silently. Plain http://<laptop-ip>:5173 looks like a
+# broken camera, not like a missing certificate. So we mint a real cert.
+#
+# What it does NOT do: `mkcert -install`. Adding the CA to the laptop's system
+# trust store needs sudo, and the laptop is not the target. The CA lives in
+# $(mkcert -CAROOT) and is copied next to the cert so the dev server can hand it
+# to the phone over the helper port.
+#
+# Trust note: installing this CA on your iPhone means anything holding
+# .gstack/certs/rootCA-key.pem can impersonate any site to that phone. The key
+# never leaves this laptop and .gstack/ is gitignored. To undo it later:
+# Settings > General > VPN & Device Management > remove the profile.
+
+set -euo pipefail
+
+MKCERT_VERSION="v1.4.4"
+# sha256 of mkcert-v1.4.4-linux-amd64 from github.com/FiloSottile/mkcert releases.
+MKCERT_SHA256="6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CERT_DIR="$ROOT/.gstack/certs"
+BIN_DIR="$ROOT/.gstack/bin"
+CERT="$CERT_DIR/dev-cert.pem"
+KEY="$CERT_DIR/dev-key.pem"
+CA_COPY="$CERT_DIR/rootCA.pem"
+
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
+
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+info() { printf '\033[32m>\033[0m %s\n' "$*"; }
+
+# ── Where is the phone going to reach us? ───────────────────────────
+lan_ip() {
+  if [ -n "${HOST_IP:-}" ]; then echo "$HOST_IP"; return; fi
+  ip -4 -o addr show scope global 2>/dev/null \
+    | awk '{print $4}' | cut -d/ -f1 | head -1
+}
+
+LAN_IP="$(lan_ip)"
+[ -n "$LAN_IP" ] || die "Could not detect a LAN IP address.
+  Cause: no non-loopback IPv4 interface was found.
+  Fix: connect to the same wifi as the phone, or set it yourself:
+       HOST_IP=192.168.1.42 bin/dev-cert"
+
+# ── Already done? ───────────────────────────────────────────────────
+if [ "$FORCE" -eq 0 ] && [ -f "$CERT" ] && [ -f "$KEY" ] && [ -f "$CA_COPY" ]; then
+  if openssl x509 -in "$CERT" -noout -checkend 86400 >/dev/null 2>&1 \
+     && openssl x509 -in "$CERT" -noout -text 2>/dev/null | grep -q "IP Address:$LAN_IP"; then
+    info "Certificate already covers $LAN_IP and is still valid. Nothing to do."
+    info "CA for the phone: $CA_COPY"
+    exit 0
+  fi
+  info "Existing certificate does not cover $LAN_IP (or has expired). Regenerating."
+fi
+
+# ── Find or fetch mkcert ────────────────────────────────────────────
+MKCERT="$(command -v mkcert || true)"
+
+if [ -z "$MKCERT" ] && [ -x "$BIN_DIR/mkcert" ]; then
+  MKCERT="$BIN_DIR/mkcert"
+fi
+
+if [ -z "$MKCERT" ]; then
+  case "$(uname -m)" in
+    x86_64|amd64) ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *) die "Unsupported CPU architecture: $(uname -m).
+  Fix: install mkcert yourself (https://github.com/FiloSottile/mkcert) and re-run." ;;
+  esac
+
+  if [ "$ARCH" != "amd64" ]; then
+    die "No pinned checksum for linux-$ARCH, and this script will not run an
+  unverified downloaded binary.
+  Fix: install mkcert yourself (https://github.com/FiloSottile/mkcert), then re-run."
+  fi
+
+  URL="https://github.com/FiloSottile/mkcert/releases/download/${MKCERT_VERSION}/mkcert-${MKCERT_VERSION}-linux-${ARCH}"
+  info "mkcert not found. Downloading ${MKCERT_VERSION} (linux-${ARCH})."
+  mkdir -p "$BIN_DIR"
+  TMP="$BIN_DIR/.mkcert.download"
+  curl -fsSL -o "$TMP" "$URL" || die "Download failed: $URL
+  Cause: no network, or GitHub is unreachable.
+  Fix: install mkcert manually, or retry when online."
+
+  GOT="$(sha256sum "$TMP" | cut -d' ' -f1)"
+  if [ "$GOT" != "$MKCERT_SHA256" ]; then
+    rm -f "$TMP"
+    die "Refusing to run the downloaded mkcert: checksum mismatch.
+  expected $MKCERT_SHA256
+  got      $GOT
+  Cause: an interrupted download, or a tampered mirror.
+  Fix: re-run. If it repeats, install mkcert yourself instead."
+  fi
+
+  chmod +x "$TMP"
+  mv "$TMP" "$BIN_DIR/mkcert"
+  MKCERT="$BIN_DIR/mkcert"
+  info "Verified and installed to $MKCERT"
+fi
+
+# ── Generate ────────────────────────────────────────────────────────
+mkdir -p "$CERT_DIR"
+
+# mkcert creates the CA on first use. No sudo: we never touch the system store.
+CAROOT="$("$MKCERT" -CAROOT)"
+[ -n "$CAROOT" ] || die "mkcert could not determine its CA root directory."
+
+info "Issuing a certificate for localhost, 127.0.0.1 and $LAN_IP"
+"$MKCERT" -cert-file "$CERT" -key-file "$KEY" \
+  "$LAN_IP" localhost 127.0.0.1 ::1 >/dev/null 2>&1 \
+  || die "mkcert failed to issue the certificate.
+  Fix: run '$MKCERT -cert-file $CERT -key-file $KEY $LAN_IP localhost' by hand
+       to see the full error."
+
+[ -f "$CAROOT/rootCA.pem" ] || die "mkcert did not produce a root CA at $CAROOT/rootCA.pem"
+cp "$CAROOT/rootCA.pem" "$CA_COPY"
+
+# The private key is a real trust anchor for any phone that installs the CA.
+chmod 600 "$KEY" 2>/dev/null || true
+[ -f "$CAROOT/rootCA-key.pem" ] && chmod 600 "$CAROOT/rootCA-key.pem" 2>/dev/null || true
+
+info "cert: $CERT"
+info "key:  $KEY  (chmod 600)"
+info "CA:   $CA_COPY  <- this is what the phone installs"
+echo
+echo "  Next: npm run phone"
+echo "  Then on the phone open  http://$LAN_IP:5180  to install the CA."
+echo
