@@ -1,7 +1,7 @@
 {
   "name": "freckle-harness",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.0.0",
   "type": "module",
   "description": "Device harness for the freckle gardening app: PWA shell, on-device self-test, and diagnostics that post themselves back to the dev laptop.",
   "scripts": {

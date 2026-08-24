@@ -16,6 +16,7 @@ characters stripped, `docs/DEVICE-LOG.md` marks `note`, `events[].message` and
 `device.userAgent` UNTRUSTED). The remaining work is on the consuming side: wrap
 `LOG_BLOB` in an untrusted-content envelope like `bin/gstack-issue-guard` does for
 issue titles.
+**Priority:** P1
 **Effort:** S (human) / S (CC).  **Depends on:** nothing.
 
 ## D2 (P2) Run ./verify in CI
@@ -25,10 +26,16 @@ issue titles.
 decision about runners and whether other language lanes will share it.
 **Context:** the TypeScript lane is the first lane that actually runs. Worth doing
 once a second lane exists so the workflow is designed for the polyglot case.
+**Priority:** P2
 **Effort:** S / S.  **Depends on:** nothing.
 
 ## D3 (P3) Second-device and Android coverage
 **What:** verify the harness on a non-SE device.
 **Why:** every layout and permission assumption is currently SE-shaped.
 **Cons:** explicitly out of scope in the feature request; no second device on hand.
+**Priority:** P3
 **Effort:** M / S.  **Depends on:** owning a second device.
+
+## Completed
+
+_Nothing yet._
