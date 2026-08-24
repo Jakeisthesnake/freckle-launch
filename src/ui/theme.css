@@ -1,0 +1,181 @@
+/*
+ * Seed of a design system, not a design system. There is no DESIGN.md yet, so
+ * this defines the tokens a later /design-consultation can replace in one file
+ * rather than scattering hex codes through components.
+ *
+ * Target: iPhone SE, 375x667 CSS pixels. Everything below assumes that width.
+ */
+:root {
+  --bg: #101a14;
+  --surface: #17251d;
+  --surface-raised: #1e3126;
+  --border: #2c4635;
+  --text: #e8f0ea;
+  --text-dim: #9fb4a6;
+  --accent: #7cbf6a;
+  --accent-ink: #0d1a11;
+  --pass: #7cbf6a;
+  --fail: #e0705f;
+  --warn: #d9b45c;
+
+  --radius: 10px;
+  --gap: 12px;
+  --touch: 44px; /* iOS minimum touch target */
+
+  /* One real typeface with a system fallback, rather than system-ui as the
+     primary face. */
+  --font: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-ui: "Avenir Next", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  /* 16px minimum everywhere: below this iOS auto-zooms on input focus, which
+     jerks the layout sideways mid-typing. */
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: none;
+}
+
+#root {
+  min-height: 100dvh;
+  padding:
+    calc(env(safe-area-inset-top) + 12px)
+    calc(env(safe-area-inset-right) + 14px)
+    calc(env(safe-area-inset-bottom) + 96px)
+    calc(env(safe-area-inset-left) + 14px);
+}
+
+h1, h2, h3 { font-family: var(--font); font-weight: 600; margin: 0; }
+h1 { font-size: 1.35rem; letter-spacing: 0.01em; }
+h2 { font-size: 1.1rem; }
+
+button {
+  font: inherit;
+  min-height: var(--touch);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  padding: 10px 16px;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 700;
+  width: 100%;
+  min-height: 52px;
+  font-size: 1.05rem;
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+textarea, input {
+  font: inherit;
+  font-size: 16px; /* see the note above about auto-zoom */
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+}
+
+a { color: var(--accent); }
+code, .mono { font-family: var(--font-mono); font-size: 0.85rem; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin-bottom: var(--gap);
+}
+
+.row { display: flex; align-items: center; gap: 10px; }
+.spread { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dim { color: var(--text-dim); }
+.small { font-size: 0.85rem; }
+.stack > * + * { margin-top: var(--gap); }
+
+/* Status is never encoded by colour alone: every state carries a glyph and a
+   word, which also makes a screenshot readable in a PR. */
+.status { font-weight: 700; font-size: 0.8rem; letter-spacing: 0.04em; }
+.status.pass { color: var(--pass); }
+.status.fail { color: var(--fail); }
+.status.skip { color: var(--text-dim); }
+.status.running { color: var(--warn); }
+
+.chip {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+.chip.good { color: var(--pass); border-color: var(--pass); }
+.chip.bad { color: var(--fail); border-color: var(--fail); }
+
+nav.tabs { display: flex; gap: 8px; margin-bottom: var(--gap); }
+nav.tabs button { flex: 1; padding: 8px; font-size: 0.9rem; }
+nav.tabs button[aria-current="page"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.report-fab {
+  position: fixed;
+  right: calc(env(safe-area-inset-right) + 14px);
+  bottom: calc(env(safe-area-inset-bottom) + 14px);
+  z-index: 20;
+  background: var(--fail);
+  color: #2a0f0a;
+  border-color: var(--fail);
+  font-weight: 700;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex; align-items: flex-end;
+}
+.sheet {
+  background: var(--surface);
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  border-top: 1px solid var(--border);
+  padding: 16px 14px calc(env(safe-area-inset-bottom) + 16px);
+  width: 100%;
+  max-height: 88dvh;
+  overflow-y: auto;
+}
+
+.spinner {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+  flex: none;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; border-top-color: var(--text-dim); }
+}
+
+.check-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.check-row:last-child { border-bottom: none; }
+.check-detail { margin-top: 4px; font-size: 0.85rem; color: var(--text-dim); }

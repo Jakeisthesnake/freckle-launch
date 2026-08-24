@@ -51,7 +51,21 @@ fi
 # ── TypeScript / Node ───────────────────────────────────────────────
 # Only runs if package.json actually declares a test script.
 if [ -f package.json ] && grep -q '"test"' package.json 2>/dev/null; then
-  run_lane "typescript" npm test --silent
+  ts_lane() {
+    # A fresh clone has no node_modules, and `npm test` would fail on a missing
+    # binary rather than on a real problem. Install first so the gate reports
+    # the state of the code, not the state of the checkout.
+    if [ ! -d node_modules ]; then
+      printf 'node_modules missing — installing first\n'
+      if [ -f package-lock.json ]; then
+        npm ci || return 1
+      else
+        npm install || return 1
+      fi
+    fi
+    npm test --silent
+  }
+  run_lane "typescript" ts_lane
 fi
 
 # ── Summary ─────────────────────────────────────────────────────────
